@@ -2,6 +2,37 @@
 
 > Real-time Database. Edge-Native. Zero Lock-in. AI-First.
 
+## Getting Started
+
+### 1. Install
+
+```bash
+npm install firebase.do
+```
+
+### 2. Import and Use
+
+```typescript
+import { firebase } from 'firebase.do'
+
+const online = await firebase`users online now`
+await firebase`add user alice: name Alice, role admin`
+```
+
+### 3. Deploy Your Own
+
+```bash
+npx create-dotdo firebase
+```
+
+### What's Next
+
+- [firebase.do](https://firebase.do) - Full documentation
+- [Docs](https://docs.firebase.do) - API reference
+- [Discord](https://discord.gg/dotdo) - Community support
+
+---
+
 Google Firebase dominates mobile backend development. But the lock-in is brutal - proprietary protocols, opaque pricing, vendor-controlled scaling. Your data lives in Google's house, and moving out costs months of migration work.
 
 **firebase.do** is the open-source alternative. 100% API compatible. Runs on your Cloudflare account. Real-time that actually scales. AI that speaks natural language to your database.
