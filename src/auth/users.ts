@@ -15,12 +15,15 @@ export interface UserRecord {
     email?: string
     displayName?: string
     photoUrl?: string
+    phoneNumber?: string
   }>
   validSince?: string
   disabled: boolean
   lastLoginAt?: string
   createdAt: string
   lastRefreshAt?: string
+  customClaims?: Record<string, unknown>
+  tokensValidAfterTime?: string
 }
 
 // In-memory user storage (in production, this would be a database)
@@ -137,6 +140,14 @@ export function updateUser(
     return undefined
   }
 
+  // Update password first (so provider info check can see the passwordHash)
+  if (updates.password !== undefined) {
+    const hashed = hashPassword(updates.password)
+    user.passwordHash = hashed.hash
+    user.passwordSalt = hashed.salt
+    user.passwordUpdatedAt = Date.now()
+  }
+
   // Update email
   if (updates.email !== undefined && updates.email !== user.email) {
     // Remove old email mapping
@@ -153,20 +164,13 @@ export function updateUser(
       emailProvider.email = updates.email
       emailProvider.federatedId = updates.email
     } else if (user.passwordHash) {
+      // Add password provider if not exists (e.g., when linking to anonymous account)
       user.providerUserInfo.push({
         providerId: 'password',
         email: updates.email,
         federatedId: updates.email,
       })
     }
-  }
-
-  // Update password
-  if (updates.password !== undefined) {
-    const hashed = hashPassword(updates.password)
-    user.passwordHash = hashed.hash
-    user.passwordSalt = hashed.salt
-    user.passwordUpdatedAt = Date.now()
   }
 
   // Update displayName

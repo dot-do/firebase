@@ -7,6 +7,9 @@ import {
   handleDelete,
   handleSendOobCode,
   handleTokenExchange,
+  handleLinkEmailPassword,
+  handleSendVerificationCode,
+  handleVerifyPhoneNumber,
   type SignUpRequest,
   type SignInWithPasswordRequest,
   type LookupRequest,
@@ -14,8 +17,20 @@ import {
   type DeleteRequest,
   type SendOobCodeRequest,
   type TokenExchangeRequest,
+  type LinkEmailPasswordRequest,
+  type SendVerificationCodeRequest,
+  type VerifyPhoneNumberRequest,
   type IdentityToolkitError,
 } from './identity-toolkit.js'
+import {
+  handleOAuthAuthorize,
+  handleOAuthCallback,
+  handleOAuthTokenExchange,
+  clearUsedAuthorizationCodes,
+  type OAuthAuthorizeRequest,
+  type OAuthCallbackRequest,
+  type OAuthTokenRequest,
+} from './oauth.js'
 import { createLogger } from '../utils/logger.js'
 
 const log = createLogger({ service: 'auth-emulator' })
@@ -159,6 +174,26 @@ async function handleRequest(
         return
       }
 
+      // OAuth token endpoint (RFC 6749 compliant) - handle before JSON parsing
+      if (pathname.includes('/auth.do/oauth/token')) {
+        const rawBody = await parseBodyRaw(req)
+        let tokenRequest: OAuthTokenRequest
+
+        if (contentType.includes('application/x-www-form-urlencoded')) {
+          tokenRequest = parseFormUrlEncoded(rawBody) as unknown as OAuthTokenRequest
+        } else if (contentType.includes('application/json')) {
+          tokenRequest = JSON.parse(rawBody) as OAuthTokenRequest
+        } else {
+          // Default to form-urlencoded for OAuth token endpoint per RFC 6749
+          tokenRequest = parseFormUrlEncoded(rawBody) as unknown as OAuthTokenRequest
+        }
+
+        const result = await handleOAuthTokenExchange(tokenRequest)
+        const statusCode = 'error' in result ? 400 : 200
+        sendResponse(res, result, statusCode)
+        return
+      }
+
       // Parse JSON body for other endpoints
       const body = await parseBody(req)
 
@@ -200,6 +235,52 @@ async function handleRequest(
 
       if (pathname.includes('/identitytoolkit.googleapis.com/v1/accounts:sendOobCode')) {
         const result = await handleSendOobCode(body as SendOobCodeRequest)
+        const statusCode = 'error' in result ? 400 : 200
+        sendResponse(res, result, statusCode)
+        return
+      }
+
+      // Link email/password to anonymous account (setAccountInfo with email/password)
+      if (pathname.includes('/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp') ||
+          pathname.includes('/identitytoolkit.googleapis.com/v1/accounts:setAccountInfo')) {
+        // Check if this looks like a link operation (has at least one of idToken, email, or password)
+        // The actual validation of required fields happens in handleLinkEmailPassword
+        const typedBody = body as LinkEmailPasswordRequest
+        if (typedBody.idToken !== undefined || typedBody.email !== undefined || typedBody.password !== undefined) {
+          const result = await handleLinkEmailPassword(typedBody)
+          const statusCode = 'error' in result ? 400 : 200
+          sendResponse(res, result, statusCode)
+          return
+        }
+      }
+
+      // OAuth authorize endpoint
+      if (pathname.includes('/auth.do/oauth/authorize')) {
+        const result = await handleOAuthAuthorize(body as OAuthAuthorizeRequest)
+        const statusCode = 'error' in result ? (result.error?.code || 400) : 200
+        sendResponse(res, result, statusCode)
+        return
+      }
+
+      // OAuth callback endpoint
+      if (pathname.includes('/auth.do/oauth/callback')) {
+        const result = await handleOAuthCallback(body as OAuthCallbackRequest)
+        const statusCode = 'error' in result ? (result.error?.code || 400) : 200
+        sendResponse(res, result, statusCode)
+        return
+      }
+
+      // Phone auth: Send SMS verification code
+      if (pathname.includes('/identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode')) {
+        const result = await handleSendVerificationCode(body as SendVerificationCodeRequest)
+        const statusCode = 'error' in result ? 400 : 200
+        sendResponse(res, result, statusCode)
+        return
+      }
+
+      // Phone auth: Verify phone number with SMS code
+      if (pathname.includes('/identitytoolkit.googleapis.com/v1/accounts:signInWithPhoneNumber')) {
+        const result = await handleVerifyPhoneNumber(body as VerifyPhoneNumberRequest)
         const statusCode = 'error' in result ? 400 : 200
         sendResponse(res, result, statusCode)
         return

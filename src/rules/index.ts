@@ -56,6 +56,7 @@ export {
   type AuthContext,
   type RequestContext,
   type ResourceContext,
+  type StorageResourceContext,
   type EvaluatorContext,
 } from './evaluator.js'
 
@@ -118,3 +119,47 @@ export {
   type SafeRegexResult,
   type SafeReplaceResult,
 } from './safe-regex.js'
+
+// Firestore rules enforcer
+export {
+  createFirestoreRulesEnforcer,
+  type FirestoreRulesEnforcer,
+  type SecurityRule,
+  type ResourceData,
+} from './firestore-enforcer.js'
+
+// Rules middleware
+export {
+  RuleMiddleware,
+  type RuleMiddlewareConfig,
+  type RuleContext,
+  type Operation,
+  type RuleEvaluationResult,
+} from './middleware.js'
+
+// Rule cache
+export {
+  RuleCache,
+  createRuleCache,
+  type CacheKey,
+  type CacheEntry,
+  type CacheStats,
+} from './rule-cache.js'
+
+// Unified rule evaluator
+export {
+  UnifiedRuleEvaluator,
+  createUnifiedRuleEvaluator,
+  type ResourceType,
+  type UnifiedRuleContext,
+  type UnifiedRuleResult,
+} from './unified-evaluator.js'
+
+// Type utilities for 'is' operator
+export {
+  checkType,
+  getValueType,
+  isBytes,
+  isLatLng,
+  type RulesType,
+} from './type-utils.js'

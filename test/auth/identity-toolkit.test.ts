@@ -816,6 +816,242 @@ describe('Identity Toolkit v1 API', () => {
     })
   })
 
+describe('Anonymous to Permanent Account Upgrade', () => {
+    describe('POST /v1/accounts:setAccountInfo (link email/password)', () => {
+      let anonymousIdToken: string
+      let anonymousLocalId: string
+
+      beforeEach(async () => {
+        // Create an anonymous account
+        const { data } = await request<SignUpResponse>('/accounts:signUp', {
+          returnSecureToken: true,
+        })
+
+        const response = data as SignUpResponse
+        anonymousIdToken = response.idToken
+        anonymousLocalId = response.localId
+      })
+
+      it('should link email/password to anonymous account', async () => {
+        const email = generateTestEmail()
+        const password = 'testPassword123!'
+
+        const { status, data } = await request<{
+          idToken: string
+          email: string
+          refreshToken: string
+          expiresIn: string
+          localId: string
+          providerUserInfo: Array<{ providerId: string; email?: string }>
+        }>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email,
+          password,
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(200)
+
+        const response = data as {
+          idToken: string
+          email: string
+          refreshToken: string
+          expiresIn: string
+          localId: string
+          providerUserInfo: Array<{ providerId: string; email?: string }>
+        }
+
+        // Should preserve the same localId
+        expect(response.localId).toBe(anonymousLocalId)
+        expect(response.email).toBe(email)
+        expect(response).toHaveProperty('idToken')
+        expect(response).toHaveProperty('refreshToken')
+        expect(response).toHaveProperty('expiresIn')
+        expect(response.providerUserInfo).toBeDefined()
+        expect(response.providerUserInfo.some(p => p.providerId === 'password')).toBe(true)
+      })
+
+      it('should allow sign-in with email/password after linking', async () => {
+        const email = generateTestEmail()
+        const password = 'testPassword123!'
+
+        // Link email/password to anonymous account
+        await request('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email,
+          password,
+          returnSecureToken: true,
+        })
+
+        // Sign in with the linked credentials
+        const { status, data } = await request<SignInResponse>('/accounts:signInWithPassword', {
+          email,
+          password,
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(200)
+
+        const response = data as SignInResponse
+        // Should be the same user
+        expect(response.localId).toBe(anonymousLocalId)
+        expect(response.email).toBe(email)
+        expect(response.registered).toBe(true)
+      })
+
+      it('should return error when linking to non-anonymous account', async () => {
+        // Create a regular account with email
+        const existingEmail = generateTestEmail()
+        const { data: signUpData } = await request<SignUpResponse>('/accounts:signUp', {
+          email: existingEmail,
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        const regularIdToken = (signUpData as SignUpResponse).idToken
+
+        // Try to link email/password to non-anonymous account
+        const newEmail = generateTestEmail()
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: regularIdToken,
+          email: newEmail,
+          password: 'newPassword123!',
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('CREDENTIAL_ALREADY_LINKED')
+      })
+
+      it('should return error when email is already in use', async () => {
+        // Create a regular account with email
+        const existingEmail = generateTestEmail()
+        await request<SignUpResponse>('/accounts:signUp', {
+          email: existingEmail,
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        // Try to link the existing email to anonymous account
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email: existingEmail,
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('EMAIL_EXISTS')
+      })
+
+      it('should return error for invalid email format', async () => {
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email: 'invalid-email',
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('INVALID_EMAIL')
+      })
+
+      it('should return error for weak password', async () => {
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email: generateTestEmail(),
+          password: '123', // Too short
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toMatch(/WEAK_PASSWORD/)
+      })
+
+      it('should return error for invalid idToken', async () => {
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: 'invalid-token',
+          email: generateTestEmail(),
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('INVALID_ID_TOKEN')
+      })
+
+      it('should return error for missing email', async () => {
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('MISSING_EMAIL')
+      })
+
+      it('should return error for missing password', async () => {
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email: generateTestEmail(),
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('MISSING_PASSWORD')
+      })
+
+      it('should return error for missing idToken', async () => {
+        const { status, data } = await request<ErrorResponse>('/accounts:setAccountInfo', {
+          email: generateTestEmail(),
+          password: 'testPassword123!',
+          returnSecureToken: true,
+        })
+
+        expect(status).toBe(400)
+        const errorResponse = data as ErrorResponse
+        expect(errorResponse.error.message).toBe('MISSING_ID_TOKEN')
+      })
+
+      it('should update JWT claims after linking', async () => {
+        const email = generateTestEmail()
+        const password = 'testPassword123!'
+
+        const { data } = await request<{
+          idToken: string
+          email: string
+          localId: string
+        }>('/accounts:setAccountInfo', {
+          idToken: anonymousIdToken,
+          email,
+          password,
+          returnSecureToken: true,
+        })
+
+        const response = data as { idToken: string; email: string; localId: string }
+
+        // Decode and validate the new JWT
+        const parts = response.idToken.split('.')
+        expect(parts.length).toBe(3)
+
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString())
+
+        // Should have updated claims
+        expect(payload.email).toBe(email)
+        expect(payload.firebase.sign_in_provider).toBe('password')
+        expect(payload.firebase.identities.email).toContain(email)
+      })
+    })
+  })
+
   describe('API key validation', () => {
     it('should return error for missing API key', async () => {
       const response = await fetch(`${BASE_URL}/accounts:signUp`, {

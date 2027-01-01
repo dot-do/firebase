@@ -62,6 +62,7 @@ export interface GenerateTokenOptions {
   identities?: Record<string, string[]>
   email?: string
   emailVerified?: boolean
+  phoneNumber?: string
   displayName?: string
   photoURL?: string
 }
@@ -182,7 +183,7 @@ export async function rotateSigningKey(): Promise<{ kid: string }> {
 export async function generateFirebaseToken(
   options: GenerateTokenOptions
 ): Promise<string> {
-  const { uid, projectId, claims, signInProvider, identities, email, emailVerified, displayName, photoURL } = options
+  const { uid, projectId, claims, signInProvider, identities, email, emailVerified, phoneNumber, displayName, photoURL } = options
 
   // Validate required parameters
   if (!uid || uid.trim() === '') {
@@ -195,6 +196,9 @@ export async function generateFirebaseToken(
 
   const signingKey = getCurrentSigningKey()
   const now = Math.floor(Date.now() / 1000)
+
+  // Generate a unique token ID to ensure tokens are always unique
+  const jti = crypto.randomBytes(16).toString('hex')
 
   // Build JWT header
   const header: FirebaseJwtHeader = {
@@ -212,6 +216,7 @@ export async function generateFirebaseToken(
     auth_time: now,
     iat: now,
     exp: now + 3600, // 1 hour expiration
+    jti, // Unique token identifier to ensure tokens are always unique
     firebase: {
       identities: identities || {},
       sign_in_provider: signInProvider || 'custom',
@@ -225,6 +230,10 @@ export async function generateFirebaseToken(
 
   if (emailVerified !== undefined) {
     payload.email_verified = emailVerified
+  }
+
+  if (phoneNumber !== undefined) {
+    payload.phone_number = phoneNumber
   }
 
   if (displayName !== undefined) {

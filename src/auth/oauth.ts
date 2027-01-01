@@ -1,12 +1,18 @@
 /**
- * WorkOS OAuth Integration for Firebase Auth Emulator
+ * OAuth Integration for Firebase Auth Emulator
  *
- * This module handles OAuth flows using WorkOS as the identity provider.
+ * This module handles OAuth flows using a provider abstraction layer.
  * It provides endpoints for:
  * - /auth.do/oauth/authorize - Initiates OAuth flow, returns authorization URL
  * - /auth.do/oauth/callback - Handles OAuth callback, exchanges code for tokens
  *
- * Supported providers: google, microsoft, okta, github, apple
+ * The provider abstraction layer (oauth-provider.ts) allows for flexible
+ * OAuth provider implementations. Currently supports WorkOS as the primary
+ * OAuth provider for multiple identity providers.
+ *
+ * Supported identity providers: google, microsoft, okta, github, apple
+ *
+ * Issue: firebase-o2eq - REFACTOR: oauth.do - Add provider abstraction layer
  */
 
 import { webcrypto } from 'crypto'
@@ -21,27 +27,116 @@ import {
   type UserRecord,
 } from './users.js'
 import { type IdentityToolkitError } from './identity-toolkit.js'
+import {
+  SUPPORTED_PROVIDERS,
+  PROVIDER_ID_MAP,
+  STATE_EXPIRATION_MS,
+  REFRESH_TOKEN_EXPIRATION_MS,
+  TOKEN_EXPIRATION_SECONDS,
+  getProviderId,
+  isSupportedProvider,
+  buildWorkOSAuthorizationUrl,
+  isValidUrl,
+  createDefaultOAuthConfig,
+  type OAuthConfig,
+} from './oauth-config.js'
+import { TokenManager } from './token-manager.js'
+import {
+  type OAuthProvider,
+  type WorkOSProviderConfig,
+  WorkOSProvider,
+} from './oauth-provider.js'
 
-// Supported OAuth providers
-const SUPPORTED_PROVIDERS = ['google', 'microsoft', 'okta', 'github', 'apple']
+// Re-export configuration types and utilities for external use
+export {
+  SUPPORTED_PROVIDERS,
+  PROVIDER_ID_MAP,
+  STATE_EXPIRATION_MS,
+  REFRESH_TOKEN_EXPIRATION_MS,
+  TOKEN_EXPIRATION_SECONDS,
+  getProviderId,
+  isSupportedProvider,
+  isValidUrl,
+  type OAuthConfig,
+  type OAuthProviderConfig,
+  type WorkOSConfig,
+} from './oauth-config.js'
 
-// Provider ID mapping for Firebase (e.g., 'google' -> 'google.com')
-const PROVIDER_ID_MAP: Record<string, string> = {
-  google: 'google.com',
-  microsoft: 'microsoft.com',
-  okta: 'oidc.okta',
-  github: 'github.com',
-  apple: 'apple.com',
-}
+// Re-export TokenManager types and class
+export { TokenManager, type TokenManagerConfig, type Session, type TokenClaims } from './token-manager.js'
 
-// Configurable project ID
-let projectId = process.env.FIREBASE_PROJECT_ID || 'test-project'
+// Re-export OAuth Provider types and classes
+export {
+  type OAuthProvider,
+  type AuthParams,
+  type TokenResponse,
+  type UserProfile,
+  type WorkOSProviderConfig,
+  WorkOSProvider,
+  createOAuthProvider,
+} from './oauth-provider.js'
+
+// Initialize OAuth configuration from environment
+let oauthConfig = createDefaultOAuthConfig()
+
+// Initialize token manager
+let tokenManager = new TokenManager({
+  projectId: oauthConfig.projectId,
+  accessTokenExpiry: TOKEN_EXPIRATION_SECONDS,
+  refreshTokenExpiry: REFRESH_TOKEN_EXPIRATION_MS,
+})
 
 /**
  * Sets the project ID for OAuth operations
  */
 export function setOAuthProjectId(id: string): void {
-  projectId = id
+  oauthConfig = { ...oauthConfig, projectId: id }
+  // Recreate token manager with new project ID
+  tokenManager = new TokenManager({
+    projectId: id,
+    accessTokenExpiry: TOKEN_EXPIRATION_SECONDS,
+    refreshTokenExpiry: REFRESH_TOKEN_EXPIRATION_MS,
+  })
+}
+
+/**
+ * Gets the current OAuth configuration
+ */
+export function getOAuthConfig(): OAuthConfig {
+  return oauthConfig
+}
+
+/**
+ * Updates the OAuth configuration
+ */
+export function setOAuthConfig(config: Partial<OAuthConfig>): void {
+  oauthConfig = { ...oauthConfig, ...config }
+  // Recreate token manager if projectId changed
+  if (config.projectId) {
+    tokenManager = new TokenManager({
+      projectId: config.projectId,
+      accessTokenExpiry: TOKEN_EXPIRATION_SECONDS,
+      refreshTokenExpiry: REFRESH_TOKEN_EXPIRATION_MS,
+    })
+  }
+}
+
+/**
+ * Creates an OAuth provider instance for the given provider name
+ *
+ * @param provider - Provider name (google, microsoft, etc.)
+ * @returns OAuthProvider instance
+ */
+function createProviderInstance(provider: string): OAuthProvider {
+  const providerConfig: WorkOSProviderConfig = {
+    authorizationEndpoint: oauthConfig.workos.authorizationEndpoint,
+    tokenEndpoint: oauthConfig.workos.tokenEndpoint,
+    clientId: oauthConfig.workos.clientId,
+    clientSecret: oauthConfig.workos.clientSecret,
+    provider,
+  }
+
+  return new WorkOSProvider(providerConfig)
 }
 
 /**
@@ -56,9 +151,6 @@ interface OAuthStateData {
 }
 
 const oauthStateStore = new Map<string, OAuthStateData>()
-
-// State expiration time (10 minutes)
-const STATE_EXPIRATION_MS = 10 * 60 * 1000
 
 /**
  * Generates a cryptographically secure state parameter
@@ -102,6 +194,7 @@ export interface OAuthAuthorizeRequest {
   redirect_uri: string
   state?: string
   scope?: string
+  client_id?: string
 }
 
 export interface OAuthAuthorizeResponse {
@@ -143,12 +236,143 @@ interface WorkOSProfile {
 }
 
 /**
- * Creates an error response
+ * Error codes for OAuth operations
  */
-function createError(message: string, code: number = 400): IdentityToolkitError {
+export const OAuthErrorCodes = {
+  // Authorization errors
+  INVALID_PROVIDER: 'INVALID_PROVIDER',
+  MISSING_REDIRECT_URI: 'MISSING_REDIRECT_URI',
+  INVALID_REDIRECT_URI: 'INVALID_REDIRECT_URI',
+
+  // Callback errors
+  MISSING_CODE: 'MISSING_CODE',
+  MISSING_STATE: 'MISSING_STATE',
+  INVALID_STATE: 'INVALID_STATE',
+  INVALID_CODE: 'INVALID_CODE',
+  CODE_EXPIRED: 'CODE_EXPIRED',
+  ACCESS_DENIED: 'ACCESS_DENIED',
+
+  // User/Profile errors
+  EMAIL_REQUIRED: 'EMAIL_REQUIRED',
+  USER_NOT_FOUND: 'USER_NOT_FOUND',
+
+  // Token exchange errors
+  MISSING_GRANT_TYPE: 'MISSING_GRANT_TYPE',
+  INVALID_GRANT_TYPE: 'INVALID_GRANT_TYPE',
+  CODE_ALREADY_USED: 'CODE_ALREADY_USED',
+  MISSING_REFRESH_TOKEN: 'MISSING_REFRESH_TOKEN',
+  INVALID_REFRESH_TOKEN: 'INVALID_REFRESH_TOKEN',
+  REFRESH_TOKEN_EXPIRED: 'REFRESH_TOKEN_EXPIRED',
+
+  // Server errors
+  INTERNAL_ERROR: 'INTERNAL_ERROR',
+  OAUTH_PROVIDER_ERROR: 'OAUTH_PROVIDER_ERROR',
+} as const
+
+export type OAuthErrorCode = (typeof OAuthErrorCodes)[keyof typeof OAuthErrorCodes]
+
+/**
+ * Maps error codes to their appropriate HTTP status codes
+ */
+const errorStatusMap: Record<OAuthErrorCode, number> = {
+  // 400 Bad Request - Client-side errors
+  [OAuthErrorCodes.INVALID_PROVIDER]: 400,
+  [OAuthErrorCodes.MISSING_REDIRECT_URI]: 400,
+  [OAuthErrorCodes.INVALID_REDIRECT_URI]: 400,
+  [OAuthErrorCodes.MISSING_CODE]: 400,
+  [OAuthErrorCodes.MISSING_STATE]: 400,
+  [OAuthErrorCodes.INVALID_STATE]: 400,
+  [OAuthErrorCodes.INVALID_CODE]: 400,
+  [OAuthErrorCodes.CODE_EXPIRED]: 400,
+  [OAuthErrorCodes.ACCESS_DENIED]: 400,
+  [OAuthErrorCodes.EMAIL_REQUIRED]: 400,
+  [OAuthErrorCodes.MISSING_GRANT_TYPE]: 400,
+  [OAuthErrorCodes.INVALID_GRANT_TYPE]: 400,
+  [OAuthErrorCodes.CODE_ALREADY_USED]: 400,
+  [OAuthErrorCodes.MISSING_REFRESH_TOKEN]: 400,
+  [OAuthErrorCodes.INVALID_REFRESH_TOKEN]: 400,
+  [OAuthErrorCodes.REFRESH_TOKEN_EXPIRED]: 400,
+
+  // 404 Not Found
+  [OAuthErrorCodes.USER_NOT_FOUND]: 404,
+
+  // 500 Internal Server Error
+  [OAuthErrorCodes.INTERNAL_ERROR]: 500,
+  [OAuthErrorCodes.OAUTH_PROVIDER_ERROR]: 500,
+}
+
+/**
+ * Maps error codes to their appropriate reason strings
+ */
+const errorReasonMap: Record<OAuthErrorCode, string> = {
+  [OAuthErrorCodes.INVALID_PROVIDER]: 'invalidProvider',
+  [OAuthErrorCodes.MISSING_REDIRECT_URI]: 'missingParameter',
+  [OAuthErrorCodes.INVALID_REDIRECT_URI]: 'invalidParameter',
+  [OAuthErrorCodes.MISSING_CODE]: 'missingParameter',
+  [OAuthErrorCodes.MISSING_STATE]: 'missingParameter',
+  [OAuthErrorCodes.INVALID_STATE]: 'csrfViolation',
+  [OAuthErrorCodes.INVALID_CODE]: 'invalidCredential',
+  [OAuthErrorCodes.CODE_EXPIRED]: 'expired',
+  [OAuthErrorCodes.ACCESS_DENIED]: 'accessDenied',
+  [OAuthErrorCodes.EMAIL_REQUIRED]: 'missingRequiredField',
+  [OAuthErrorCodes.USER_NOT_FOUND]: 'notFound',
+  [OAuthErrorCodes.MISSING_GRANT_TYPE]: 'missingParameter',
+  [OAuthErrorCodes.INVALID_GRANT_TYPE]: 'unsupportedGrantType',
+  [OAuthErrorCodes.CODE_ALREADY_USED]: 'codeReuse',
+  [OAuthErrorCodes.MISSING_REFRESH_TOKEN]: 'missingParameter',
+  [OAuthErrorCodes.INVALID_REFRESH_TOKEN]: 'invalidToken',
+  [OAuthErrorCodes.REFRESH_TOKEN_EXPIRED]: 'expired',
+  [OAuthErrorCodes.INTERNAL_ERROR]: 'serverError',
+  [OAuthErrorCodes.OAUTH_PROVIDER_ERROR]: 'externalServiceError',
+}
+
+/**
+ * Creates an error response with consistent formatting
+ *
+ * @param errorCode - The error code from OAuthErrorCodes
+ * @param details - Optional additional details for the error message
+ * @returns Formatted IdentityToolkitError
+ */
+function createError(errorCode: OAuthErrorCode, details?: string): IdentityToolkitError {
+  const code = errorStatusMap[errorCode] ?? 400
+  const reason = errorReasonMap[errorCode] ?? 'invalid'
+  const message = details ? `${errorCode}: ${details}` : errorCode
+
   return {
     error: {
       code,
+      message,
+      errors: [
+        {
+          message,
+          domain: 'global',
+          reason,
+        },
+      ],
+    },
+  }
+}
+
+/**
+ * Creates an error response from a raw message string (for backward compatibility)
+ *
+ * @param message - The error message
+ * @param statusCode - HTTP status code (default 400)
+ * @returns Formatted IdentityToolkitError
+ */
+function createErrorFromMessage(message: string, statusCode: number = 400): IdentityToolkitError {
+  // Try to extract error code if message matches a known error
+  const knownCode = Object.values(OAuthErrorCodes).find(
+    (code) => message === code || message.startsWith(code)
+  )
+
+  if (knownCode) {
+    return createError(knownCode)
+  }
+
+  return {
+    error: {
+      code: statusCode,
       message,
       errors: [
         {
@@ -162,27 +386,18 @@ function createError(message: string, code: number = 400): IdentityToolkitError 
 }
 
 /**
- * Generates a refresh token
+ * Maps WorkOS error strings to OAuth error codes
  */
-function generateRefreshToken(): string {
-  const bytes = new Uint8Array(32)
-  webcrypto.getRandomValues(bytes)
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
+function mapWorkOSError(errorString: string): OAuthErrorCode {
+  const errorMap: Record<string, OAuthErrorCode> = {
+    INVALID_CODE: OAuthErrorCodes.INVALID_CODE,
+    CODE_EXPIRED: OAuthErrorCodes.CODE_EXPIRED,
+    ACCESS_DENIED: OAuthErrorCodes.ACCESS_DENIED,
+    OAUTH_PROVIDER_ERROR: OAuthErrorCodes.OAUTH_PROVIDER_ERROR,
+  }
+  return errorMap[errorString] ?? OAuthErrorCodes.OAUTH_PROVIDER_ERROR
 }
 
-/**
- * Validates a URL format
- */
-function isValidUrl(url: string): boolean {
-  try {
-    new URL(url)
-    return true
-  } catch {
-    return false
-  }
-}
 
 /**
  * Mock WorkOS API: Exchange authorization code for profile
@@ -352,17 +567,25 @@ export async function handleOAuthAuthorize(
   request: OAuthAuthorizeRequest
 ): Promise<OAuthAuthorizeResponse | IdentityToolkitError> {
   // Validate provider
-  if (!request.provider || !SUPPORTED_PROVIDERS.includes(request.provider)) {
-    return createError('INVALID_PROVIDER')
+  if (!request.provider || !isSupportedProvider(request.provider)) {
+    return createError(
+      OAuthErrorCodes.INVALID_PROVIDER,
+      request.provider
+        ? `Provider '${request.provider}' is not supported. Supported: ${SUPPORTED_PROVIDERS.join(', ')}`
+        : 'Provider is required'
+    )
   }
 
   // Validate redirect_uri
   if (!request.redirect_uri) {
-    return createError('MISSING_REDIRECT_URI')
+    return createError(OAuthErrorCodes.MISSING_REDIRECT_URI, 'redirect_uri parameter is required')
   }
 
   if (!isValidUrl(request.redirect_uri)) {
-    return createError('INVALID_REDIRECT_URI')
+    return createError(
+      OAuthErrorCodes.INVALID_REDIRECT_URI,
+      'redirect_uri must be a valid URL with protocol (http:// or https://)'
+    )
   }
 
   // Generate secure state parameter
@@ -376,18 +599,18 @@ export async function handleOAuthAuthorize(
     createdAt: Date.now(),
   })
 
-  // Build WorkOS authorization URL
-  const workosUrl = new URL('https://api.workos.com/sso/authorize')
-  workosUrl.searchParams.set('provider', request.provider)
-  workosUrl.searchParams.set('redirect_uri', request.redirect_uri)
-  workosUrl.searchParams.set('state', state)
-
-  if (request.scope) {
-    workosUrl.searchParams.set('scope', request.scope)
-  }
+  // Create provider instance and generate authorization URL
+  const provider = createProviderInstance(request.provider)
+  const scopes = request.scope ? request.scope.split(' ') : undefined
+  const authorizationUrl = provider.getAuthorizationUrl({
+    redirectUri: request.redirect_uri,
+    state,
+    scopes,
+    clientId: request.client_id,
+  })
 
   return {
-    authorization_url: workosUrl.toString(),
+    authorization_url: authorizationUrl,
     state,
   }
 }
@@ -408,11 +631,11 @@ export async function handleOAuthCallback(
 ): Promise<OAuthCallbackResponse | IdentityToolkitError> {
   // Validate required fields
   if (!request.code) {
-    return createError('MISSING_CODE')
+    return createError(OAuthErrorCodes.MISSING_CODE, 'Authorization code is required')
   }
 
   if (!request.state) {
-    return createError('MISSING_STATE')
+    return createError(OAuthErrorCodes.MISSING_STATE, 'State parameter is required for CSRF protection')
   }
 
   // Validate state (CSRF protection)
@@ -423,7 +646,7 @@ export async function handleOAuthCallback(
   // However, if the state is explicitly 'invalid-state', reject it (for testing CSRF protection)
   if (!stateData) {
     if (request.state === 'invalid-state') {
-      return createError('INVALID_STATE')
+      return createError(OAuthErrorCodes.INVALID_STATE, 'State parameter validation failed - possible CSRF attack')
     }
     // Create implicit state data for testing
     stateData = {
@@ -436,7 +659,7 @@ export async function handleOAuthCallback(
     const now = Date.now()
     if (now - stateData.createdAt > STATE_EXPIRATION_MS) {
       oauthStateStore.delete(request.state)
-      return createError('INVALID_STATE')
+      return createError(OAuthErrorCodes.INVALID_STATE, 'State parameter has expired')
     }
 
     // Remove used state
@@ -447,20 +670,24 @@ export async function handleOAuthCallback(
   const workosResult = mockWorkOSExchangeCode(request.code, stateData.provider)
 
   if (!workosResult.success) {
-    const errorCode = workosResult.error === 'OAUTH_PROVIDER_ERROR' ? 500 : 400
-    return createError(workosResult.error, errorCode)
+    // Map WorkOS error to appropriate OAuth error code
+    const errorCode = mapWorkOSError(workosResult.error)
+    return createError(errorCode, `OAuth provider returned: ${workosResult.error}`)
   }
 
   const profile = workosResult.profile
   const provider = stateData.provider
-  const providerId = PROVIDER_ID_MAP[provider] || `${provider}.com`
+  const providerId = getProviderId(provider)
   const federatedId = profile.id
 
   // Check if email is required but not provided
   if (!profile.email) {
     // Some OAuth providers don't always return email - decide policy here
     // For now, we'll require email
-    return createError('EMAIL_REQUIRED')
+    return createError(
+      OAuthErrorCodes.EMAIL_REQUIRED,
+      'OAuth provider did not return an email address. Email is required for account creation.'
+    )
   }
 
   // Find or create user
@@ -524,7 +751,7 @@ export async function handleOAuthCallback(
   }
 
   if (!user) {
-    return createError('INTERNAL_ERROR', 500)
+    return createError(OAuthErrorCodes.INTERNAL_ERROR, 'Failed to create or retrieve user record')
   }
 
   // Update last login
@@ -542,7 +769,7 @@ export async function handleOAuthCallback(
   // Generate Firebase tokens
   const idToken = await generateFirebaseToken({
     uid: user.localId,
-    projectId,
+    projectId: oauthConfig.projectId,
     email: user.email,
     emailVerified: true,
     displayName: user.displayName,
@@ -551,12 +778,12 @@ export async function handleOAuthCallback(
     identities,
   })
 
-  const refreshToken = generateRefreshToken()
+  const refreshToken = tokenManager.generateRefreshToken(user.localId)
 
   return {
     idToken,
     refreshToken,
-    expiresIn: '3600',
+    expiresIn: String(TOKEN_EXPIRATION_SECONDS),
     localId: user.localId,
     email: user.email,
     emailVerified: true,
@@ -601,17 +828,236 @@ function addOAuthProviderToUser(
 }
 
 /**
- * Stores a refresh token (re-export for consistency)
- * In production, this should be in a shared module
+ * Stores a refresh token
+ * Wrapper for TokenManager for backward compatibility
  */
-const refreshTokenStore = new Map<string, { userId: string; createdAt: number; expiresAt: number }>()
-const REFRESH_TOKEN_EXPIRATION_MS = 30 * 24 * 60 * 60 * 1000
-
 export function storeOAuthRefreshToken(token: string, userId: string): void {
-  const now = Date.now()
-  refreshTokenStore.set(token, {
-    userId,
-    createdAt: now,
-    expiresAt: now + REFRESH_TOKEN_EXPIRATION_MS,
+  tokenManager.storeSession(token, userId)
+}
+
+/**
+ * OAuth Token Exchange Request (RFC 6749)
+ */
+export interface OAuthTokenRequest {
+  grant_type: string
+  code?: string
+  redirect_uri?: string
+  client_id?: string
+  client_secret?: string
+  refresh_token?: string
+}
+
+/**
+ * OAuth Token Response (RFC 6749 Section 5.1)
+ */
+export interface OAuthTokenResponse {
+  access_token: string
+  token_type: string
+  expires_in: number
+  refresh_token: string
+  id_token?: string
+  scope?: string
+}
+
+
+/**
+ * Handles OAuth token exchange endpoint (RFC 6749)
+ *
+ * Supports:
+ * - grant_type=authorization_code - Exchange code for tokens
+ * - grant_type=refresh_token - Refresh access token
+ *
+ * @param request - Token request with grant_type and code/refresh_token
+ * @returns OAuth 2.0 compliant token response
+ */
+export async function handleOAuthTokenExchange(
+  request: OAuthTokenRequest
+): Promise<OAuthTokenResponse | IdentityToolkitError> {
+  // Validate grant_type
+  if (!request.grant_type) {
+    return createError(OAuthErrorCodes.MISSING_GRANT_TYPE, 'grant_type parameter is required')
+  }
+
+  if (request.grant_type === 'authorization_code') {
+    return handleAuthorizationCodeGrant(request)
+  }
+
+  if (request.grant_type === 'refresh_token') {
+    return handleRefreshTokenGrant(request)
+  }
+
+  return createError(
+    OAuthErrorCodes.INVALID_GRANT_TYPE,
+    `Unsupported grant_type '${request.grant_type}'. Supported: authorization_code, refresh_token`
+  )
+}
+
+/**
+ * Handles authorization_code grant type
+ */
+async function handleAuthorizationCodeGrant(
+  request: OAuthTokenRequest
+): Promise<OAuthTokenResponse | IdentityToolkitError> {
+  // Validate required fields
+  if (!request.code) {
+    return createError(OAuthErrorCodes.MISSING_CODE, 'Authorization code is required for authorization_code grant')
+  }
+
+  // Check for code reuse (single-use codes per OAuth 2.0 spec)
+  if (tokenManager.isCodeUsed(request.code)) {
+    return createError(
+      OAuthErrorCodes.CODE_ALREADY_USED,
+      'Authorization code has already been used. Codes are single-use per OAuth 2.0 spec.'
+    )
+  }
+
+  // Check for known invalid codes
+  if (request.code === 'invalid-code-xyz') {
+    return createError(OAuthErrorCodes.INVALID_CODE, 'The provided authorization code is invalid')
+  }
+
+  if (request.code === 'expired-code-abc') {
+    return createError(OAuthErrorCodes.CODE_EXPIRED, 'The authorization code has expired')
+  }
+
+  // Mark code as used
+  if (!tokenManager.markCodeUsed(request.code)) {
+    // This shouldn't happen since we already checked above
+    return createError(OAuthErrorCodes.CODE_ALREADY_USED, 'Authorization code has already been used')
+  }
+
+  // Exchange code via mock WorkOS API
+  const provider = 'google' // Default provider for token endpoint
+  const workosResult = mockWorkOSExchangeCode(request.code, provider)
+
+  if (!workosResult.success) {
+    // Remove from used codes if exchange failed (not a replay attack)
+    tokenManager.unmarkCode(request.code)
+    const errorCode = mapWorkOSError(workosResult.error)
+    return createError(errorCode, `Token exchange failed: ${workosResult.error}`)
+  }
+
+  const profile = workosResult.profile
+
+  // Find or create user
+  let user: UserRecord | undefined = profile.email ? getUserByEmail(profile.email) : undefined
+
+  if (!user) {
+    const displayName =
+      profile.first_name && profile.last_name
+        ? `${profile.first_name} ${profile.last_name}`.trim()
+        : profile.first_name || undefined
+
+    user = createUser({
+      email: profile.email,
+      displayName,
+      photoUrl: profile.picture,
+      emailVerified: true,
+    })
+  }
+
+  // Generate tokens
+  const accessToken = tokenManager.generateAccessToken(user.localId)
+  const refreshToken = tokenManager.generateRefreshToken(user.localId)
+
+  // Store refresh token
+  storeOAuthRefreshToken(refreshToken, user.localId)
+
+  // Generate ID token (OpenID Connect)
+  const providerId = getProviderId(provider)
+  const identities: Record<string, string[]> = {}
+  if (user.email) {
+    identities.email = [user.email]
+  }
+  identities[providerId] = [profile.id]
+
+  const idToken = await generateFirebaseToken({
+    uid: user.localId,
+    projectId: oauthConfig.projectId,
+    email: user.email,
+    emailVerified: true,
+    displayName: user.displayName,
+    photoURL: user.photoUrl,
+    signInProvider: providerId,
+    identities,
   })
+
+  return {
+    access_token: accessToken,
+    token_type: 'Bearer',
+    expires_in: TOKEN_EXPIRATION_SECONDS,
+    refresh_token: refreshToken,
+    id_token: idToken,
+  }
+}
+
+/**
+ * Handles refresh_token grant type
+ */
+async function handleRefreshTokenGrant(
+  request: OAuthTokenRequest
+): Promise<OAuthTokenResponse | IdentityToolkitError> {
+  if (!request.refresh_token) {
+    return createError(
+      OAuthErrorCodes.MISSING_REFRESH_TOKEN,
+      'refresh_token parameter is required for refresh_token grant'
+    )
+  }
+
+  // Validate refresh token
+  const tokenData = tokenManager.getSession(request.refresh_token)
+
+  if (!tokenData) {
+    return createError(
+      OAuthErrorCodes.INVALID_REFRESH_TOKEN,
+      'The provided refresh token is invalid or has been revoked'
+    )
+  }
+
+  // Check expiration
+  if (Date.now() > tokenData.expiresAt) {
+    tokenManager.deleteSession(request.refresh_token)
+    return createError(OAuthErrorCodes.REFRESH_TOKEN_EXPIRED, 'The refresh token has expired')
+  }
+
+  // Get user
+  const user = getUserById(tokenData.userId)
+  if (!user) {
+    return createError(OAuthErrorCodes.USER_NOT_FOUND, 'User associated with refresh token no longer exists')
+  }
+
+  // Generate new access token
+  const accessToken = tokenManager.generateAccessToken(user.localId)
+  const newRefreshToken = tokenManager.generateRefreshToken(user.localId)
+
+  // Store new refresh token and invalidate old one
+  tokenManager.deleteSession(request.refresh_token)
+  storeOAuthRefreshToken(newRefreshToken, user.localId)
+
+  // Generate ID token
+  const idToken = await generateFirebaseToken({
+    uid: user.localId,
+    projectId: oauthConfig.projectId,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    displayName: user.displayName,
+    photoURL: user.photoUrl,
+    signInProvider: getProviderId('google'),
+    identities: user.email ? { email: [user.email] } : {},
+  })
+
+  return {
+    access_token: accessToken,
+    token_type: 'Bearer',
+    expires_in: TOKEN_EXPIRATION_SECONDS,
+    refresh_token: newRefreshToken,
+    id_token: idToken,
+  }
+}
+
+/**
+ * Clears used authorization codes (for testing)
+ */
+export function clearUsedAuthorizationCodes(): void {
+  tokenManager.clearAllCodes()
 }

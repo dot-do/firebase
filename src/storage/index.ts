@@ -74,6 +74,26 @@ export {
   type StorageSecurityMode,
 } from './config.js'
 
+// Content Type Validation
+export {
+  validateStorageContentType,
+  validateContentType,
+  validateContentTypeWithSize,
+  matchesMimePattern,
+  matchesAnyMimePattern,
+  COMMON_MIME_TYPES,
+  imagesOnly,
+  documentsOnly,
+  mediaOnly,
+  denyExecutables,
+  combineRules,
+  getMainType,
+  getSubtype,
+  normalizeContentType,
+  type ContentTypeValidation,
+  type ContentTypeValidationResult,
+} from './config.js'
+
 // Auth and Access Control
 export {
   verifyStorageAuth,
@@ -102,3 +122,41 @@ export {
   stopStorageEmulator,
   clearStorageEmulatorData,
 } from './emulator.js'
+
+// Storage Rules Enforcer
+export {
+  StorageRulesEnforcer,
+  createStorageRulesEnforcer,
+  type StorageRulesConfig,
+  type StorageSecurityRule,
+  type StorageResource,
+  type StorageRuleEvaluationResult,
+} from './rules-enforcer.js'
+
+// Signed URLs for R2 and S3-compatible storage
+export {
+  generateSignedUrl,
+  generateR2SignedUrl,
+  generateBatchSignedUrls,
+  generateBatchR2SignedUrls,
+  parseSignedUrl,
+  isSignedUrlExpired,
+  MAX_EXPIRES_IN_SECONDS,
+  MIN_EXPIRES_IN_SECONDS,
+  type SignedUrlOptions,
+  type SignedUrlResult,
+  type SigningCredentials,
+  type R2Config,
+  type BatchSignedUrlOptions,
+} from './signed-urls.js'
+
+// R2 Storage Adapter for Cloudflare R2
+export {
+  R2StorageAdapter,
+  clearR2InMemoryStorage,
+  clearR2Bucket,
+  type R2Storage,
+  type R2StorageConfig,
+  type R2UploadOptions,
+  type R2UploadResult,
+} from './r2-storage.js'

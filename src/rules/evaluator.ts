@@ -20,6 +20,13 @@ import type {
   ArrayLiteralNode,
 } from './parser'
 import { safeRegexTest, RegexSecurityError } from './safe-regex'
+import {
+  EvaluationOptimizer,
+  EvaluationLimitError,
+  type EvaluationOptions,
+  DEFAULT_EVALUATION_OPTIONS,
+} from './evaluation-optimizer'
+import { checkType } from './type-utils'
 
 // ============================================================================
 // Context Types
@@ -52,10 +59,46 @@ export interface ResourceContext {
   __name__: string
 }
 
+/**
+ * Storage-specific resource context for storage rules evaluation.
+ * Provides access to storage object metadata in security rules.
+ *
+ * @see https://firebase.google.com/docs/rules/rules-language#storage
+ */
+export interface StorageResourceContext {
+  /** Full path of the resource (e.g., "users/123/profile.jpg") */
+  name: string
+  /** Storage bucket name */
+  bucket: string
+  /** File size in bytes */
+  size: number
+  /** MIME type (e.g., "image/jpeg") */
+  contentType: string
+  /** Generation number - changes when content is overwritten */
+  generation: number
+  /** Metadata generation - changes when metadata is updated */
+  metageneration: number
+  /** Custom metadata map set by the user */
+  metadata: Record<string, string>
+  /** CRC32C hash of the object (base64 encoded) */
+  crc32c: string
+  /** MD5 hash of the object (base64 encoded) */
+  md5Hash: string
+  /** Entity tag (unique identifier for object version) */
+  etag: string
+  /** Creation timestamp in milliseconds since epoch */
+  timeCreated: number
+  /** Last update timestamp in milliseconds since epoch */
+  updated: number
+}
+
 export interface EvaluatorContext {
   request: RequestContext
+  /** Firestore document resource (for Firestore rules) */
   resource: ResourceContext | null
   database: string
+  /** Storage object resource (for Storage rules) - takes precedence over resource when set */
+  storageResource?: StorageResourceContext | null
 }
 
 // ============================================================================
@@ -250,7 +293,7 @@ class Tokenizer {
         }
 
         // Check for keywords
-        if (['true', 'false', 'null', 'in'].includes(value)) {
+        if (['true', 'false', 'null', 'in', 'is'].includes(value)) {
           tokens.push({ type: 'keyword', value, start, end: this.pos, line, column })
         } else {
           tokens.push({ type: 'identifier', value, start, end: this.pos, line, column })
@@ -377,6 +420,23 @@ class ExpressionParser {
       left = {
         type: 'BinaryExpression',
         operator: 'in',
+        left,
+        right,
+        start: left.start,
+        end: right.end,
+        line: operator.line,
+        column: operator.column,
+      }
+    }
+
+    // Handle 'is' operator for type checking
+    if (this.current?.type === 'keyword' && this.current.value === 'is') {
+      const operator = this.advance()
+      // The right side should be a type identifier (string, int, float, etc.)
+      const right = this.parsePrimary()
+      left = {
+        type: 'BinaryExpression',
+        operator: 'is',
         left,
         right,
         start: left.start,
@@ -632,10 +692,11 @@ class ExpressionParser {
 // ============================================================================
 
 export class RulesEvaluator {
-  private static readonly MAX_RECURSION_DEPTH = 100
   private documentStore: Map<string, ResourceContext | null> = new Map()
+  private optimizer: EvaluationOptimizer
 
-  constructor() {
+  constructor(options?: Partial<EvaluationOptions>) {
+    this.optimizer = new EvaluationOptimizer(options)
     // Initialize with some mock documents for testing
     this.documentStore.set('/databases/default/documents/users/user123', {
       data: {
@@ -670,6 +731,9 @@ export class RulesEvaluator {
    * Evaluates an expression string in the given context
    */
   public evaluate(expression: string, context: EvaluatorContext): unknown {
+    // Reset optimizer for each new top-level evaluation
+    this.optimizer.reset()
+
     try {
       // Handle string interpolation $(variable)
       const interpolated = this.interpolateExpression(expression, context)
@@ -683,11 +747,26 @@ export class RulesEvaluator {
       // Evaluate the AST
       return this.evaluateNode(ast, context)
     } catch (error) {
-      if (error instanceof EvaluationError) {
+      if (error instanceof EvaluationError || error instanceof EvaluationLimitError) {
         throw error
       }
       throw new EvaluationError(`Failed to evaluate expression: ${error instanceof Error ? error.message : String(error)}`, expression)
     }
+  }
+
+  /**
+   * Gets the evaluation optimizer instance.
+   * Useful for configuring limits or inspecting state.
+   */
+  public getOptimizer(): EvaluationOptimizer {
+    return this.optimizer
+  }
+
+  /**
+   * Sets evaluation options.
+   */
+  public setOptions(options: Partial<EvaluationOptions>): void {
+    this.optimizer.setOptions(options)
   }
 
   /**
@@ -726,65 +805,88 @@ export class RulesEvaluator {
   /**
    * Evaluates an AST node in the given context
    */
-  private evaluateNode(node: ExpressionNode, context: EvaluatorContext, depth: number = 0): unknown {
-    if (depth > RulesEvaluator.MAX_RECURSION_DEPTH) {
-      throw new EvaluationError('Maximum recursion depth exceeded in rules evaluation')
-    }
+  private evaluateNode(node: ExpressionNode, context: EvaluatorContext): unknown {
+    // Track recursion depth and check limits
+    this.optimizer.enter()
 
-    switch (node.type) {
-      case 'BinaryExpression':
-        return this.evaluateBinaryExpression(node, context, depth + 1)
-      case 'UnaryExpression':
-        return this.evaluateUnaryExpression(node, context, depth + 1)
-      case 'MemberExpression':
-        return this.evaluateMemberExpression(node, context, depth + 1)
-      case 'CallExpression':
-        return this.evaluateCallExpression(node, context, depth + 1)
-      case 'Identifier':
-        return this.evaluateIdentifier(node, context)
-      case 'StringLiteral':
-        return node.value
-      case 'NumberLiteral':
-        return node.value
-      case 'BooleanLiteral':
-        return node.value
-      case 'NullLiteral':
-        return null
-      case 'ArrayLiteral':
-        return node.elements.map(el => this.evaluateNode(el, context, depth + 1))
-      default:
-        throw new EvaluationError(`Unsupported node type: ${(node as any).type}`)
+    try {
+      switch (node.type) {
+        case 'BinaryExpression':
+          return this.evaluateBinaryExpression(node, context)
+        case 'UnaryExpression':
+          return this.evaluateUnaryExpression(node, context)
+        case 'MemberExpression':
+          return this.evaluateMemberExpression(node, context)
+        case 'CallExpression':
+          return this.evaluateCallExpression(node, context)
+        case 'Identifier':
+          return this.evaluateIdentifier(node, context)
+        case 'StringLiteral':
+          return node.value
+        case 'NumberLiteral':
+          return node.value
+        case 'BooleanLiteral':
+          return node.value
+        case 'NullLiteral':
+          return null
+        case 'ArrayLiteral':
+          return node.elements.map(el => {
+            this.optimizer.iteration()
+            return this.evaluateNode(el, context)
+          })
+        default:
+          throw new EvaluationError(`Unsupported node type: ${(node as any).type}`)
+      }
+    } finally {
+      this.optimizer.exit()
     }
   }
 
   /**
    * Evaluates a binary expression with short-circuit evaluation for && and ||
    */
-  private evaluateBinaryExpression(node: BinaryExpressionNode, context: EvaluatorContext, depth: number): unknown {
+  private evaluateBinaryExpression(node: BinaryExpressionNode, context: EvaluatorContext): unknown {
     const { operator, left, right } = node
 
     // Short-circuit evaluation for logical operators
     if (operator === '&&') {
-      const leftValue = this.evaluateNode(left, context, depth)
+      const leftValue = this.evaluateNode(left, context)
       if (!this.isTruthy(leftValue)) {
         return false
       }
-      const rightValue = this.evaluateNode(right, context, depth)
+      const rightValue = this.evaluateNode(right, context)
       return this.isTruthy(rightValue)
     }
 
     if (operator === '||') {
-      const leftValue = this.evaluateNode(left, context, depth)
+      const leftValue = this.evaluateNode(left, context)
       if (this.isTruthy(leftValue)) {
         return true
       }
-      const rightValue = this.evaluateNode(right, context, depth)
+      const rightValue = this.evaluateNode(right, context)
       return this.isTruthy(rightValue)
     }
 
+    // Handle 'is' operator for type checking
+    // The right side is a type identifier, not a value to evaluate
+    if (operator === 'is') {
+      const leftValue = this.evaluateNode(left, context)
+      // The right side should be an Identifier with the type name
+      // Special case: 'null' is parsed as NullLiteral, not Identifier
+      let typeName: string
+      if (right.type === 'Identifier') {
+        typeName = (right as IdentifierNode).name
+      } else if (right.type === 'NullLiteral') {
+        typeName = 'null'
+      } else {
+        throw new EvaluationError(`'is' operator expects a type name, got ${right.type}`)
+      }
+      return checkType(leftValue, typeName)
+    }
+
     // Evaluate both operands for other operators
-    const leftValue = this.evaluateNode(left, context, depth)
-    const rightValue = this.evaluateNode(right, context, depth)
+    const leftValue = this.evaluateNode(left, context)
+    const rightValue = this.evaluateNode(right, context)
 
     switch (operator) {
       case '==':
@@ -811,6 +913,9 @@ export class RulesEvaluator {
         }
         return (leftValue as any) / (rightValue as any)
       case '%':
+        if (rightValue === 0) {
+          throw new EvaluationError('modulo by zero')
+        }
         return (leftValue as any) % (rightValue as any)
       case 'in':
         if (Array.isArray(rightValue)) {
@@ -825,8 +930,8 @@ export class RulesEvaluator {
   /**
    * Evaluates a unary expression
    */
-  private evaluateUnaryExpression(node: UnaryExpressionNode, context: EvaluatorContext, depth: number): unknown {
-    const value = this.evaluateNode(node.argument, context, depth)
+  private evaluateUnaryExpression(node: UnaryExpressionNode, context: EvaluatorContext): unknown {
+    const value = this.evaluateNode(node.argument, context)
 
     switch (node.operator) {
       case '!':
@@ -841,8 +946,8 @@ export class RulesEvaluator {
   /**
    * Evaluates a member expression (e.g., request.auth.uid)
    */
-  private evaluateMemberExpression(node: MemberExpressionNode, context: EvaluatorContext, depth: number): unknown {
-    const object = this.evaluateNode(node.object, context, depth)
+  private evaluateMemberExpression(node: MemberExpressionNode, context: EvaluatorContext): unknown {
+    const object = this.evaluateNode(node.object, context)
 
     // Null safety: if object is null or undefined, return null
     if (object === null || object === undefined) {
@@ -853,7 +958,7 @@ export class RulesEvaluator {
     let propertyName: string | number
     if (node.computed) {
       // Computed property like obj[expr]
-      propertyName = this.evaluateNode(node.property, context, depth) as string | number
+      propertyName = this.evaluateNode(node.property, context) as string | number
     } else {
       // Dot notation like obj.prop
       if (node.property.type !== 'Identifier') {
@@ -872,15 +977,18 @@ export class RulesEvaluator {
   /**
    * Evaluates a call expression (function call)
    */
-  private evaluateCallExpression(node: CallExpressionNode, context: EvaluatorContext, depth: number): unknown {
+  private evaluateCallExpression(node: CallExpressionNode, context: EvaluatorContext): unknown {
     // Check if this is a method call (member expression callee)
     if (node.callee.type === 'MemberExpression') {
-      const object = this.evaluateNode(node.callee.object, context, depth)
+      const object = this.evaluateNode(node.callee.object, context)
       const methodName =
-        node.callee.property.type === 'Identifier' ? node.callee.property.name : String(this.evaluateNode(node.callee.property, context, depth))
+        node.callee.property.type === 'Identifier' ? node.callee.property.name : String(this.evaluateNode(node.callee.property, context))
 
-      // Evaluate arguments
-      const args = node.arguments.map(arg => this.evaluateNode(arg, context, depth))
+      // Evaluate arguments with iteration tracking
+      const args = node.arguments.map(arg => {
+        this.optimizer.iteration()
+        return this.evaluateNode(arg, context)
+      })
 
       return this.callMethod(object, methodName, args, context)
     }
@@ -888,7 +996,11 @@ export class RulesEvaluator {
     // Check if this is a builtin function call
     if (node.callee.type === 'Identifier') {
       const functionName = node.callee.name
-      const args = node.arguments.map(arg => this.evaluateNode(arg, context, depth))
+      // Evaluate arguments with iteration tracking
+      const args = node.arguments.map(arg => {
+        this.optimizer.iteration()
+        return this.evaluateNode(arg, context)
+      })
 
       return this.callBuiltin(functionName, args, context)
     }
@@ -907,6 +1019,13 @@ export class RulesEvaluator {
       return context.request
     }
     if (name === 'resource') {
+      // For storage rules, use storageResource if available
+      // Storage resource provides: name, bucket, size, contentType, generation,
+      // metageneration, metadata, crc32c, md5Hash, etag, timeCreated, updated
+      if (context.storageResource !== undefined) {
+        return context.storageResource
+      }
+      // For Firestore rules, use the standard resource context
       return context.resource
     }
     if (name === 'database') {
@@ -989,7 +1108,14 @@ export class RulesEvaluator {
           if (!Array.isArray(items)) {
             throw new EvaluationError('hasAny() argument must be an array')
           }
-          return items.some(item => object.includes(item))
+          // Track iterations through the array
+          for (const item of items) {
+            this.optimizer.iteration()
+            if (object.includes(item)) {
+              return true
+            }
+          }
+          return false
         }
 
         case 'hasAll': {
@@ -1000,7 +1126,14 @@ export class RulesEvaluator {
           if (!Array.isArray(items)) {
             throw new EvaluationError('hasAll() argument must be an array')
           }
-          return items.every(item => object.includes(item))
+          // Track iterations through the array
+          for (const item of items) {
+            this.optimizer.iteration()
+            if (!object.includes(item)) {
+              return false
+            }
+          }
+          return true
         }
 
         case 'size': {
@@ -1038,6 +1171,14 @@ export class RulesEvaluator {
 /**
  * Creates a new evaluator instance
  */
-export function createEvaluator(): RulesEvaluator {
-  return new RulesEvaluator()
+export function createEvaluator(options?: Partial<EvaluationOptions>): RulesEvaluator {
+  return new RulesEvaluator(options)
 }
+
+// Re-export optimizer types for external use
+export {
+  EvaluationOptimizer,
+  EvaluationLimitError,
+  type EvaluationOptions,
+  DEFAULT_EVALUATION_OPTIONS,
+} from './evaluation-optimizer'

@@ -632,22 +632,29 @@ describe('Identity Toolkit MongoDB Integration', () => {
     // Clear users first
     await storage.clearAllUsers()
 
-    // Sign up should create user in MongoDB
-    const { handleSignUp } = await import('../../src/auth/identity-toolkit.js')
-    const result = await handleSignUp({
-      email: `mongodb-test-${Date.now()}@example.com`,
-      password: 'testPassword123!',
-      returnSecureToken: true,
-    })
+    // Configure identity-toolkit to use MongoDB storage
+    const { handleSignUp, configureStorage, resetStorage } = await import('../../src/auth/identity-toolkit.js')
+    configureStorage('mongodb', { mongoStorage: storage })
 
-    // Verify no error
-    expect('error' in result).toBe(false)
-    const signUpResult = result as { localId: string; email: string }
+    try {
+      const result = await handleSignUp({
+        email: `mongodb-test-${Date.now()}@example.com`,
+        password: 'testPassword123!',
+        returnSecureToken: true,
+      })
 
-    // User should exist in MongoDB
-    const found = await storage.findUserById(signUpResult.localId)
-    expect(found).toBeDefined()
-    expect(found?.email).toBe(signUpResult.email)
+      // Verify no error
+      expect('error' in result).toBe(false)
+      const signUpResult = result as { localId: string; email: string }
+
+      // User should exist in MongoDB
+      const found = await storage.findUserById(signUpResult.localId)
+      expect(found).toBeDefined()
+      expect(found?.email).toBe(signUpResult.email)
+    } finally {
+      // Reset storage to default for other tests
+      resetStorage()
+    }
   })
 
   /**

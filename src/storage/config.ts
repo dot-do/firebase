@@ -6,6 +6,7 @@
  */
 
 import { verifyFirebaseToken, type VerifiedTokenPayload } from '../auth/jwt.js'
+import type { ContentTypeValidation } from './content-type-validator.js'
 
 // ============================================================================
 // Auth Context Types
@@ -117,6 +118,19 @@ export interface StorageConfig {
    * Chunks larger than this will be processed incrementally
    */
   incrementalProcessingThresholdBytes: number
+
+  /**
+   * Global content type validation rules (optional)
+   * When set, these rules apply to all uploads
+   */
+  contentTypeValidation?: ContentTypeValidation
+
+  /**
+   * Per-path content type validation rules (optional)
+   * Keys are path prefixes, values are validation rules for that path
+   * More specific paths take precedence over less specific ones
+   */
+  pathContentTypeValidation?: Record<string, ContentTypeValidation>
 }
 
 // ============================================================================
@@ -160,6 +174,12 @@ export const DEFAULT_CONFIG: StorageConfig = {
 
   // Process chunks larger than 1MB incrementally
   incrementalProcessingThresholdBytes: 1024 * 1024,
+
+  // No content type validation by default (all types allowed)
+  contentTypeValidation: undefined,
+
+  // No per-path content type validation by default
+  pathContentTypeValidation: undefined,
 }
 
 // ============================================================================
@@ -469,3 +489,88 @@ export function checkStoragePermission(
 
   return { allowed: true }
 }
+
+// ============================================================================
+// Content Type Validation
+// ============================================================================
+
+import {
+  validateContentType,
+  validateContentTypeWithSize,
+  combineRules,
+  type ContentTypeValidationResult,
+} from './content-type-validator.js'
+
+/**
+ * Validates content type for a storage upload based on config rules.
+ *
+ * Checks both global content type rules and path-specific rules.
+ * Path-specific rules are matched by prefix, with longer matches taking precedence.
+ *
+ * @param path - The object path being uploaded to
+ * @param contentType - The content type of the upload
+ * @param size - Optional file size for size-based validation
+ * @returns Validation result with valid flag and optional reason for rejection
+ */
+export function validateStorageContentType(
+  path: string,
+  contentType: string,
+  size?: number
+): ContentTypeValidationResult {
+  const config = getStorageConfig()
+
+  // If no validation rules configured, allow all
+  if (!config.contentTypeValidation && !config.pathContentTypeValidation) {
+    return { valid: true }
+  }
+
+  // Find the most specific path rule that matches
+  let pathRule: ContentTypeValidation | undefined
+  if (config.pathContentTypeValidation) {
+    let longestMatch = 0
+    for (const [prefix, rule] of Object.entries(config.pathContentTypeValidation)) {
+      if (path.startsWith(prefix) && prefix.length > longestMatch) {
+        longestMatch = prefix.length
+        pathRule = rule
+      }
+    }
+  }
+
+  // Combine global and path-specific rules
+  // Path rules override global rules when both exist
+  let effectiveRule: ContentTypeValidation
+  if (pathRule && config.contentTypeValidation) {
+    // Path rules take precedence, but combine with global deny list
+    effectiveRule = combineRules(config.contentTypeValidation, pathRule)
+  } else if (pathRule) {
+    effectiveRule = pathRule
+  } else if (config.contentTypeValidation) {
+    effectiveRule = config.contentTypeValidation
+  } else {
+    return { valid: true }
+  }
+
+  // Validate with or without size
+  if (size !== undefined) {
+    return validateContentTypeWithSize(contentType, size, effectiveRule)
+  }
+  return validateContentType(contentType, effectiveRule)
+}
+
+// Re-export content type validation types and functions
+export type { ContentTypeValidation, ContentTypeValidationResult }
+export {
+  validateContentType,
+  validateContentTypeWithSize,
+  matchesMimePattern,
+  matchesAnyMimePattern,
+  COMMON_MIME_TYPES,
+  imagesOnly,
+  documentsOnly,
+  mediaOnly,
+  denyExecutables,
+  combineRules,
+  getMainType,
+  getSubtype,
+  normalizeContentType,
+} from './content-type-validator.js'

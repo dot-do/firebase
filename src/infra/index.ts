@@ -16,3 +16,13 @@ export {
   type ServiceHandler,
   type IServiceRouter,
 } from './router.js'
+
+// Dependency injection container
+export {
+  Container,
+  container,
+  ServiceResolutionError,
+  type ServiceDescriptor,
+  type ServiceFactory,
+  type ServiceClass,
+} from './container.js'

@@ -12,8 +12,11 @@ export {
   handleUpdate,
   handleDelete,
   handleSendOobCode,
+  handleLinkEmailPassword,
   setProjectId,
   getProjectId,
+  setCustomUserClaims,
+  getCustomUserClaims,
   type IdentityToolkitError,
   type SignUpRequest,
   type SignUpResponse,
@@ -27,6 +30,8 @@ export {
   type DeleteResponse,
   type SendOobCodeRequest,
   type SendOobCodeResponse,
+  type LinkEmailPasswordRequest,
+  type LinkEmailPasswordResponse,
 } from './identity-toolkit.js'
 
 // JWT token handling
@@ -62,5 +67,51 @@ export {
   type UserRecord,
 } from './users.js'
 
+// User factory (consolidated user creation)
+export {
+  createUserRecord,
+  generateUid,
+  generateRefreshToken,
+  hashUserPassword,
+  type CreateUserOptions,
+  type ProviderUserInfo,
+  type HashResult,
+} from './user-factory.js'
+
 // Auth emulator server
 export { startEmulator, stopEmulator } from './emulator.js'
+
+// Claims validation utilities
+export {
+  RESERVED_CLAIMS,
+  MAX_CLAIMS_SIZE_BYTES,
+  validateClaims,
+  validateClaimKey,
+  calculateClaimsSize,
+  isReservedClaim,
+  sanitizeClaims,
+  type ClaimsValidationResult,
+} from './claims-validator.js'
+
+// Phone authentication (SMS verification)
+export {
+  handleSendVerificationCode,
+  handleVerifyPhoneNumber,
+  isValidPhoneNumber,
+  generateSmsCode,
+  generateSessionInfo,
+  clearVerificationSessions,
+  getVerificationCodeForTesting,
+  getVerificationSessionForTesting,
+  getVerificationSessionCount,
+  SMS_CODE_LENGTH,
+  SMS_CODE_EXPIRATION_MS,
+  SMS_CODE_MAX_ATTEMPTS,
+  SMS_CODE_RATE_LIMIT_MS,
+  type SendVerificationCodeRequest,
+  type SendVerificationCodeResponse,
+  type VerifyPhoneNumberRequest,
+  type VerifyPhoneNumberResponse,
+  type PhoneAuthError,
+  type VerificationSession,
+} from './phone-auth.js'

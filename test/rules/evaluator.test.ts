@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   createEvaluator,
+  EvaluationLimitError,
   type AuthContext,
   type RequestContext,
   type ResourceContext,
@@ -1493,15 +1494,13 @@ describe('Firestore Security Rules Expression Evaluator', () => {
 
       // Create a deeply nested binary expression that exceeds the recursion limit
       // Each && operator adds depth during evaluation
-      // MAX_RECURSION_DEPTH is 100, so we need more than 100 nested operators
+      // Default maxDepth is 100, so we need more than 100 nested operators
       let deepExpression = 'true'
       for (let i = 0; i < 150; i++) {
         deepExpression = `${deepExpression} && true`
       }
 
-      expect(() => evaluator.evaluate(deepExpression, context)).toThrow(
-        'Maximum recursion depth exceeded in rules evaluation'
-      )
+      expect(() => evaluator.evaluate(deepExpression, context)).toThrow(EvaluationLimitError)
     })
 
     it('should allow expressions within recursion depth limit', () => {

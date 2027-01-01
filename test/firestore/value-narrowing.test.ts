@@ -1,5 +1,19 @@
 import { describe, it, expect } from 'vitest'
 import type { Value, GeoPoint, ArrayValue, MapValue } from '../../src/firestore/values'
+import {
+  isStringValue,
+  isIntegerValue,
+  isDoubleValue,
+  isBooleanValue,
+  isNullValue,
+  isArrayValue,
+  isMapValue,
+  isTimestampValue,
+  isReferenceValue,
+  isGeoPointValue,
+  isBytesValue,
+  getValueType,
+} from '../../src/firestore/type-guards'
 
 /**
  * TEST: Value Type Narrowing with Discriminated Union
@@ -13,6 +27,361 @@ import type { Value, GeoPoint, ArrayValue, MapValue } from '../../src/firestore/
  *
  * These tests demonstrate correct usage patterns for Value type narrowing.
  */
+
+// =============================================================================
+// Individual Value Type Narrowing Tests
+// =============================================================================
+
+describe('Value Type Narrowing - Individual Types', () => {
+  describe('narrowing stringValue', () => {
+    it('should narrow Value to stringValue type', () => {
+      const value: Value = { stringValue: 'hello world' }
+
+      if (isStringValue(value)) {
+        // TypeScript knows value.stringValue is string after narrowing
+        const str: string = value.stringValue
+        expect(str).toBe('hello world')
+        expect(str.toUpperCase()).toBe('HELLO WORLD')
+      } else {
+        throw new Error('Expected stringValue')
+      }
+    })
+
+    it('should correctly identify non-string values', () => {
+      const intValue: Value = { integerValue: '42' }
+      const boolValue: Value = { booleanValue: true }
+
+      expect(isStringValue(intValue)).toBe(false)
+      expect(isStringValue(boolValue)).toBe(false)
+    })
+
+    it('should allow string operations after narrowing', () => {
+      const value: Value = { stringValue: 'TypeScript' }
+
+      if ('stringValue' in value) {
+        // Direct 'in' check also works for narrowing
+        const length = value.stringValue.length
+        expect(length).toBe(10)
+      }
+    })
+  })
+
+  describe('narrowing integerValue', () => {
+    it('should narrow Value to integerValue type', () => {
+      const value: Value = { integerValue: '42' }
+
+      if (isIntegerValue(value)) {
+        // TypeScript knows value.integerValue is string after narrowing
+        const intStr: string = value.integerValue
+        expect(intStr).toBe('42')
+        expect(parseInt(intStr, 10)).toBe(42)
+      } else {
+        throw new Error('Expected integerValue')
+      }
+    })
+
+    it('should correctly identify non-integer values', () => {
+      const strValue: Value = { stringValue: '42' }
+      const doubleValue: Value = { doubleValue: 42.5 }
+
+      expect(isIntegerValue(strValue)).toBe(false)
+      expect(isIntegerValue(doubleValue)).toBe(false)
+    })
+
+    it('should handle large integer values', () => {
+      const value: Value = { integerValue: '9007199254740991' }
+
+      if ('integerValue' in value) {
+        const parsed = parseInt(value.integerValue, 10)
+        expect(parsed).toBe(Number.MAX_SAFE_INTEGER)
+      }
+    })
+  })
+
+  describe('narrowing doubleValue', () => {
+    it('should narrow Value to doubleValue type', () => {
+      const value: Value = { doubleValue: 3.14159 }
+
+      if (isDoubleValue(value)) {
+        // TypeScript knows value.doubleValue is number after narrowing
+        const num: number = value.doubleValue
+        expect(num).toBeCloseTo(3.14159)
+        expect(num * 2).toBeCloseTo(6.28318)
+      } else {
+        throw new Error('Expected doubleValue')
+      }
+    })
+
+    it('should correctly identify non-double values', () => {
+      const intValue: Value = { integerValue: '3' }
+      const strValue: Value = { stringValue: '3.14' }
+
+      expect(isDoubleValue(intValue)).toBe(false)
+      expect(isDoubleValue(strValue)).toBe(false)
+    })
+
+    it('should handle special double values', () => {
+      const nanValue: Value = { doubleValue: NaN }
+      const infValue: Value = { doubleValue: Infinity }
+
+      if ('doubleValue' in nanValue) {
+        expect(Number.isNaN(nanValue.doubleValue)).toBe(true)
+      }
+
+      if ('doubleValue' in infValue) {
+        expect(infValue.doubleValue).toBe(Infinity)
+      }
+    })
+  })
+
+  describe('narrowing booleanValue', () => {
+    it('should narrow Value to booleanValue type', () => {
+      const value: Value = { booleanValue: true }
+
+      if (isBooleanValue(value)) {
+        // TypeScript knows value.booleanValue is boolean after narrowing
+        const bool: boolean = value.booleanValue
+        expect(bool).toBe(true)
+        expect(!bool).toBe(false)
+      } else {
+        throw new Error('Expected booleanValue')
+      }
+    })
+
+    it('should correctly identify non-boolean values', () => {
+      const strValue: Value = { stringValue: 'true' }
+      const intValue: Value = { integerValue: '1' }
+
+      expect(isBooleanValue(strValue)).toBe(false)
+      expect(isBooleanValue(intValue)).toBe(false)
+    })
+
+    it('should handle false boolean value', () => {
+      const value: Value = { booleanValue: false }
+
+      if ('booleanValue' in value) {
+        expect(value.booleanValue).toBe(false)
+      }
+    })
+  })
+
+  describe('narrowing nullValue', () => {
+    it('should narrow Value to nullValue type', () => {
+      const value: Value = { nullValue: null }
+
+      if (isNullValue(value)) {
+        // TypeScript knows value.nullValue is null after narrowing
+        const nullVal: null = value.nullValue
+        expect(nullVal).toBeNull()
+      } else {
+        throw new Error('Expected nullValue')
+      }
+    })
+
+    it('should correctly identify non-null values', () => {
+      const strValue: Value = { stringValue: 'null' }
+      const boolValue: Value = { booleanValue: false }
+
+      expect(isNullValue(strValue)).toBe(false)
+      expect(isNullValue(boolValue)).toBe(false)
+    })
+  })
+
+  describe('narrowing arrayValue', () => {
+    it('should narrow Value to arrayValue type', () => {
+      const value: Value = {
+        arrayValue: {
+          values: [{ stringValue: 'a' }, { stringValue: 'b' }],
+        },
+      }
+
+      if (isArrayValue(value)) {
+        // TypeScript knows value.arrayValue is ArrayValue after narrowing
+        const arr: ArrayValue = value.arrayValue
+        expect(arr.values).toHaveLength(2)
+        expect(arr.values![0]).toEqual({ stringValue: 'a' })
+      } else {
+        throw new Error('Expected arrayValue')
+      }
+    })
+
+    it('should correctly identify non-array values', () => {
+      const mapValue: Value = { mapValue: { fields: {} } }
+      const strValue: Value = { stringValue: '[]' }
+
+      expect(isArrayValue(mapValue)).toBe(false)
+      expect(isArrayValue(strValue)).toBe(false)
+    })
+
+    it('should handle empty array', () => {
+      const value: Value = { arrayValue: { values: [] } }
+
+      if ('arrayValue' in value) {
+        expect(value.arrayValue.values).toEqual([])
+      }
+    })
+  })
+
+  describe('narrowing mapValue', () => {
+    it('should narrow Value to mapValue type', () => {
+      const value: Value = {
+        mapValue: {
+          fields: {
+            name: { stringValue: 'John' },
+            age: { integerValue: '30' },
+          },
+        },
+      }
+
+      if (isMapValue(value)) {
+        // TypeScript knows value.mapValue is MapValue after narrowing
+        const map: MapValue = value.mapValue
+        expect(map.fields).toBeDefined()
+        expect(map.fields!['name']).toEqual({ stringValue: 'John' })
+      } else {
+        throw new Error('Expected mapValue')
+      }
+    })
+
+    it('should correctly identify non-map values', () => {
+      const arrValue: Value = { arrayValue: { values: [] } }
+      const strValue: Value = { stringValue: '{}' }
+
+      expect(isMapValue(arrValue)).toBe(false)
+      expect(isMapValue(strValue)).toBe(false)
+    })
+
+    it('should handle empty map', () => {
+      const value: Value = { mapValue: { fields: {} } }
+
+      if ('mapValue' in value) {
+        expect(value.mapValue.fields).toEqual({})
+      }
+    })
+  })
+
+  describe('narrowing timestampValue', () => {
+    it('should narrow Value to timestampValue type', () => {
+      const value: Value = { timestampValue: '2024-01-15T10:30:00.000Z' }
+
+      if (isTimestampValue(value)) {
+        // TypeScript knows value.timestampValue is string after narrowing
+        const timestamp: string = value.timestampValue
+        expect(timestamp).toBe('2024-01-15T10:30:00.000Z')
+        expect(new Date(timestamp).getFullYear()).toBe(2024)
+      } else {
+        throw new Error('Expected timestampValue')
+      }
+    })
+
+    it('should correctly identify non-timestamp values', () => {
+      const strValue: Value = { stringValue: '2024-01-15T10:30:00.000Z' }
+      const intValue: Value = { integerValue: '1705314600000' }
+
+      expect(isTimestampValue(strValue)).toBe(false)
+      expect(isTimestampValue(intValue)).toBe(false)
+    })
+  })
+
+  describe('narrowing referenceValue', () => {
+    it('should narrow Value to referenceValue type', () => {
+      const value: Value = {
+        referenceValue: 'projects/my-project/databases/(default)/documents/users/user123',
+      }
+
+      if (isReferenceValue(value)) {
+        // TypeScript knows value.referenceValue is string after narrowing
+        const ref: string = value.referenceValue
+        expect(ref).toContain('users/user123')
+        expect(ref.split('/').length).toBeGreaterThan(5)
+      } else {
+        throw new Error('Expected referenceValue')
+      }
+    })
+
+    it('should correctly identify non-reference values', () => {
+      const strValue: Value = { stringValue: 'users/user123' }
+      const mapValue: Value = { mapValue: { fields: { path: { stringValue: 'users/user123' } } } }
+
+      expect(isReferenceValue(strValue)).toBe(false)
+      expect(isReferenceValue(mapValue)).toBe(false)
+    })
+  })
+
+  describe('narrowing geoPointValue', () => {
+    it('should narrow Value to geoPointValue type', () => {
+      const value: Value = {
+        geoPointValue: { latitude: 37.7749, longitude: -122.4194 },
+      }
+
+      if (isGeoPointValue(value)) {
+        // TypeScript knows value.geoPointValue is GeoPoint after narrowing
+        const geo: GeoPoint = value.geoPointValue
+        expect(geo.latitude).toBeCloseTo(37.7749)
+        expect(geo.longitude).toBeCloseTo(-122.4194)
+      } else {
+        throw new Error('Expected geoPointValue')
+      }
+    })
+
+    it('should correctly identify non-geopoint values', () => {
+      const mapValue: Value = {
+        mapValue: {
+          fields: {
+            latitude: { doubleValue: 37.7749 },
+            longitude: { doubleValue: -122.4194 },
+          },
+        },
+      }
+      const arrValue: Value = { arrayValue: { values: [{ doubleValue: 37.7749 }, { doubleValue: -122.4194 }] } }
+
+      expect(isGeoPointValue(mapValue)).toBe(false)
+      expect(isGeoPointValue(arrValue)).toBe(false)
+    })
+
+    it('should handle boundary coordinates', () => {
+      const value: Value = {
+        geoPointValue: { latitude: 90, longitude: -180 },
+      }
+
+      if ('geoPointValue' in value) {
+        expect(value.geoPointValue.latitude).toBe(90)
+        expect(value.geoPointValue.longitude).toBe(-180)
+      }
+    })
+  })
+
+  describe('narrowing bytesValue', () => {
+    it('should narrow Value to bytesValue type', () => {
+      const value: Value = { bytesValue: 'SGVsbG8gV29ybGQ=' }
+
+      if (isBytesValue(value)) {
+        // TypeScript knows value.bytesValue is string (base64) after narrowing
+        const bytes: string = value.bytesValue
+        expect(bytes).toBe('SGVsbG8gV29ybGQ=')
+        expect(Buffer.from(bytes, 'base64').toString()).toBe('Hello World')
+      } else {
+        throw new Error('Expected bytesValue')
+      }
+    })
+
+    it('should correctly identify non-bytes values', () => {
+      const strValue: Value = { stringValue: 'SGVsbG8gV29ybGQ=' }
+      const arrValue: Value = { arrayValue: { values: [{ integerValue: '72' }] } }
+
+      expect(isBytesValue(strValue)).toBe(false)
+      expect(isBytesValue(arrValue)).toBe(false)
+    })
+
+    it('should handle empty bytes', () => {
+      const value: Value = { bytesValue: '' }
+
+      if ('bytesValue' in value) {
+        expect(value.bytesValue).toBe('')
+      }
+    })
+  })
+})
 
 // =============================================================================
 // Value Type Narrowing with Discriminated Union
